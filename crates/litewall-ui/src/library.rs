@@ -27,43 +27,45 @@ impl Library {
 
     pub fn load(&mut self) -> Result<()> {
         let file = self.directory.join("library.json");
-        if !file.is_file() {
-            return Ok(());
-        }
-        let parsed = (|| -> Result<()> {
-            let value = fileio::read_json(&file, 512 * 1024)?;
-            if value.num_field("schema") != Some(1.0) {
-                return Err(Error::new("Library metadata"));
-            }
-            let items = value
-                .get("items")
-                .and_then(Json::as_array)
-                .ok_or_else(|| Error::new("Library metadata"))?;
-            if items.len() > LIMIT {
-                return Err(Error::new("Library metadata"));
-            }
-            let mut entries = Vec::new();
-            for item in items {
-                if item.get("path").and_then(Json::as_str).is_none() {
-                    return Err(Error::new("Library entry"));
-                }
-                entries.push(item.clone());
-            }
-            self.entries = entries;
-            self.last_used = value.str_field("last_used").unwrap_or("").to_string();
-            self.refresh_recent();
+        let parsed = if !file.is_file() {
             Ok(())
-        })();
-        if parsed.is_err() {
-            let backup = self
-                .directory
-                .join(format!("library.json.corrupt-{}", unsafe {
-                    windows::Win32::System::SystemInformation::GetTickCount64()
-                }));
-            let _ = std::fs::rename(&file, backup);
-            self.entries.clear();
-            self.last_used.clear();
-        }
+        } else {
+            let result = (|| -> Result<()> {
+                let value = fileio::read_json(&file, 512 * 1024)?;
+                if value.num_field("schema") != Some(1.0) {
+                    return Err(Error::new("Library metadata"));
+                }
+                let items = value
+                    .get("items")
+                    .and_then(Json::as_array)
+                    .ok_or_else(|| Error::new("Library metadata"))?;
+                if items.len() > LIMIT {
+                    return Err(Error::new("Library metadata"));
+                }
+                let mut entries = Vec::new();
+                for item in items {
+                    if item.get("path").and_then(Json::as_str).is_none() {
+                        return Err(Error::new("Library entry"));
+                    }
+                    entries.push(item.clone());
+                }
+                self.entries = entries;
+                self.last_used = value.str_field("last_used").unwrap_or("").to_string();
+                self.refresh_recent();
+                Ok(())
+            })();
+            if result.is_err() {
+                let backup = self
+                    .directory
+                    .join(format!("library.json.corrupt-{}", unsafe {
+                        windows::Win32::System::SystemInformation::GetTickCount64()
+                    }));
+                let _ = std::fs::rename(&file, backup);
+                self.entries.clear();
+                self.last_used.clear();
+            }
+            result
+        };
         if !self
             .entries
             .iter()
