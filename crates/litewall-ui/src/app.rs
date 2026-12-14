@@ -1869,7 +1869,9 @@ impl App {
         self.path = text(&item, "path", "");
         self.selection_error.clear();
         self.save();
-        if !Path::new(&self.path).is_file() {
+        let is_procedural =
+            self.path.starts_with("ascii://") || self.path.starts_with("procedural://");
+        if !is_procedural && !Path::new(&self.path).is_file() {
             self.preview = Json::Null;
             self.preview_bitmap = None;
             self.thumbnail = None;
@@ -2609,6 +2611,10 @@ impl App {
                     if widget.id == LIBRARY_LIST {
                         if let Some(library_index) = self.library_view.get(index as usize) {
                             let entry = &self.library.entries[*library_index];
+                            let custom_name = text(entry, "name", "");
+                            if !custom_name.is_empty() {
+                                component.label = custom_name;
+                            }
                             let poster = text(entry, "poster", "");
                             let kind = text(entry, "kind", "video");
                             component.image = self
@@ -2647,6 +2653,8 @@ impl App {
                                 "Image"
                             } else if kind == "gif" {
                                 "GIF"
+                            } else if kind == "procedural" {
+                                "ASCII"
                             } else {
                                 "Video"
                             };
@@ -4457,7 +4465,9 @@ impl App {
             return true;
         }
         if id == SET_DAY_WALLPAPER || id == SET_NIGHT_WALLPAPER {
-            if self.path.is_empty() || !Path::new(&self.path).is_file() {
+            let is_procedural =
+                self.path.starts_with("ascii://") || self.path.starts_with("procedural://");
+            if self.path.is_empty() || (!is_procedural && !Path::new(&self.path).is_file()) {
                 self.selection_error = "Select a wallpaper from the library first.".into();
                 self.repaint();
                 return true;

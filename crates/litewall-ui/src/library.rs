@@ -78,6 +78,9 @@ impl Library {
                 .set("name", "ASCII Knight (30 Scenes)")
                 .set("kind", "procedural")
                 .set("codec", "ASCII")
+                .set("width", 1920.0)
+                .set("height", 1080.0)
+                .set("fps", 30.0)
                 .set("duration", "Live")
                 .set("pinned", true);
             self.entries.insert(0, entry);
@@ -136,6 +139,9 @@ impl Library {
         let Some(path) = item.get("path").and_then(Json::as_str) else {
             return false;
         };
+        if path.starts_with("ascii://") || path.starts_with("procedural://") {
+            return true;
+        }
         let Some(poster) = item.get("poster").and_then(Json::as_str) else {
             return false;
         };
