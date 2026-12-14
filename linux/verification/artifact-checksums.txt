@@ -1,0 +1,5 @@
+4462699d433ce178fe549d7ac5076e08454f1378673764f8caf2071a29fcc85b  LiteWallpaper-2.0.0-linux-x86_64.tar.gz
+d8c578eb454a8162feef428e9440a718b4e5e6a336a5e2e5e65505d32d05d7c2  lite-wallpaper_2.0.0_amd64.deb
+5dd924beb7832e2b946e17783b7fa0dba88f5838c462cdb02220327ecddb39bb  LiteWallpaper-2.0.0-x86_64.AppImage
+76bd6694732de6c7355a3dc7bff9d1e9ba407fb72145b2727a0b5fc6c67ef0ab  LiteWallpaper-2.0.0-linux-aarch64.tar.gz
+525a237aac788f99ea218e3ec945ceb000acbcb2c7c024b930dcfa93be978b0c  lite-wallpaper_2.0.0_arm64.deb
