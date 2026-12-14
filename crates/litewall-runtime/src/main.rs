@@ -291,7 +291,11 @@ fn run_cli(args: Vec<String>) -> Result<i32> {
         litewall_core::startup_trace::startup_trace()
             .mark(litewall_core::startup_trace::Stage::ConfigLoaded);
         if command.verb == "autostart"
-            && (!config.active || !matches!(config.kind.as_str(), "video" | "gif" | "image"))
+            && (!config.active
+                || !matches!(
+                    config.kind.as_str(),
+                    "video" | "gif" | "image" | "procedural"
+                ))
         {
             record_autostart("inactive", "");
             return Ok(0);

@@ -1730,13 +1730,17 @@ impl Controller {
     }
 
     fn has_existing_media_asset(&self) -> bool {
-        (!self.config.path.is_empty() && std::path::Path::new(&self.config.path).is_file())
+        self.config.kind == "procedural"
+            || (!self.config.path.is_empty() && std::path::Path::new(&self.config.path).is_file())
             || self
                 .config
                 .assignments
                 .iter()
                 .any(|assignment| {
-                    !assignment.path.is_empty() && std::path::Path::new(&assignment.path).is_file()
+                    assignment.path.starts_with("ascii://")
+                        || assignment.path.starts_with("procedural://")
+                        || (!assignment.path.is_empty()
+                            && std::path::Path::new(&assignment.path).is_file())
                 })
     }
 
@@ -1760,7 +1764,10 @@ impl Controller {
         }
         if self.shutdown
             || !self.config.active
-            || !matches!(self.config.kind.as_str(), "video" | "gif" | "image")
+            || !matches!(
+                self.config.kind.as_str(),
+                "video" | "gif" | "image" | "procedural"
+            )
             || !self.has_existing_media_asset()
             || Self::is_terminal_media_reason(reason)
         {
@@ -1829,7 +1836,10 @@ impl Controller {
 
     fn enter_resource_fallback(&mut self, reason: &str) {
         self.resource_snapshot(true);
-        let is_media_kind = matches!(self.config.kind.as_str(), "video" | "gif" | "image");
+        let is_media_kind = matches!(
+            self.config.kind.as_str(),
+            "video" | "gif" | "image" | "procedural"
+        );
         self.resource_restore |= self.config.active && is_media_kind;
         if self.resource_restore && !self.memory_low_active {
             self.schedule_resource_retry();
@@ -1847,7 +1857,10 @@ impl Controller {
     }
 
     fn check_terminate_gates(&mut self) {
-        let is_media_kind = matches!(self.config.kind.as_str(), "video" | "gif" | "image");
+        let is_media_kind = matches!(
+            self.config.kind.as_str(),
+            "video" | "gif" | "image" | "procedural"
+        );
         if self.media.is_some() {
             if self.policy.has(SUSPENDING | REMOTE) {
                 self.suspended_restore |= self.config.active && is_media_kind;
@@ -2061,6 +2074,9 @@ impl Controller {
     }
 
     fn validate_assignment(&self, mut assignment: OutputAssignment) -> Result<OutputAssignment> {
+        if assignment.path.starts_with("ascii://") || assignment.path.starts_with("procedural://") {
+            return Ok(assignment);
+        }
         let source = paths::absolute(std::path::Path::new(&assignment.path))?;
         require(
             !source.to_string_lossy().starts_with(r"\\") && source.is_file(),
@@ -2185,7 +2201,7 @@ impl Controller {
         }
         if matches!(
             command.verb.as_str(),
-            "set-video" | "set-gif" | "set-image"
+            "set-video" | "set-gif" | "set-image" | "set-procedural"
         ) && !command.output.is_empty()
             && self.config.kind == "none"
             && self.directory.join("config.json").is_file()
@@ -2280,7 +2296,7 @@ impl Controller {
                 self.persist_status();
                 Ok(self.snapshot(false))
             }
-            "set-video" | "set-gif" | "set-image" => {
+            "set-video" | "set-gif" | "set-image" | "set-procedural" => {
                 let outputs = self.ensure_topology_outputs();
                 self.heal_current_config(&outputs);
                 let monitor_mode = if !command.monitor_mode.is_empty() {
@@ -2291,7 +2307,10 @@ impl Controller {
                 let per_monitor = monitor_mode == "per-monitor";
                 if !command.output.is_empty()
                     && per_monitor
-                    && matches!(self.config.kind.as_str(), "video" | "gif" | "image")
+                    && matches!(
+                        self.config.kind.as_str(),
+                        "video" | "gif" | "image" | "procedural"
+                    )
                 {
                     let (resolved_monitor, resolved_identity) =
                         self.resolve_command_target(&outputs, &command.output, &command.identity);
@@ -2530,7 +2549,10 @@ impl Controller {
                 self.clear_resource_restore();
                 self.session_snapshot(true);
                 if self.media.is_none()
-                    && matches!(self.config.kind.as_str(), "video" | "gif" | "image")
+                    && matches!(
+                        self.config.kind.as_str(),
+                        "video" | "gif" | "image" | "procedural"
+                    )
                     && self.config.active
                     && !self
                         .policy
@@ -2636,6 +2658,7 @@ impl Controller {
         candidate.kind = match command.verb.as_str() {
             "set-video" => "video".into(),
             "set-gif" => "gif".into(),
+            "set-procedural" => "procedural".into(),
             _ => "image".into(),
         };
         candidate.fit = command.fit.clone();
@@ -2655,29 +2678,34 @@ impl Controller {
             command.output.clone()
         };
         candidate.settings = command.settings.clone();
-        let absolute = paths::absolute(std::path::Path::new(&command.path))?;
-        require(
-            !absolute.to_string_lossy().starts_with(r"\\") && absolute.is_file(),
-            "local asset file required",
-        )?;
-        candidate.path = absolute.to_string_lossy().to_string();
-        if candidate.kind == "video" {
-            let poster_source = paths::absolute(std::path::Path::new(&command.poster))?;
-            imaging::validate_image(&poster_source)?;
-            let poster_dir = paths::poster_directory()?;
-            std::fs::create_dir_all(&poster_dir)
-                .map_err(|error| Error::new(format!("poster directory: {error}")))?;
-            let id = guid_string();
-            let extension = poster_source
-                .extension()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let target = poster_dir.join(format!("poster-{id}.{extension}"));
-            fileio::copy_file(&poster_source, &target)?;
-            candidate.poster = target.to_string_lossy().to_string();
+        if candidate.kind == "procedural" {
+            candidate.path = command.path.clone();
+            candidate.poster.clear();
         } else {
-            imaging::validate_image(&absolute)?;
-            candidate.poster = candidate.path.clone();
+            let absolute = paths::absolute(std::path::Path::new(&command.path))?;
+            require(
+                !absolute.to_string_lossy().starts_with(r"\\") && absolute.is_file(),
+                "local asset file required",
+            )?;
+            candidate.path = absolute.to_string_lossy().to_string();
+            if candidate.kind == "video" {
+                let poster_source = paths::absolute(std::path::Path::new(&command.poster))?;
+                imaging::validate_image(&poster_source)?;
+                let poster_dir = paths::poster_directory()?;
+                std::fs::create_dir_all(&poster_dir)
+                    .map_err(|error| Error::new(format!("poster directory: {error}")))?;
+                let id = guid_string();
+                let extension = poster_source
+                    .extension()
+                    .map(|value| value.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let target = poster_dir.join(format!("poster-{id}.{extension}"));
+                fileio::copy_file(&poster_source, &target)?;
+                candidate.poster = target.to_string_lossy().to_string();
+            } else {
+                imaging::validate_image(&absolute)?;
+                candidate.poster = candidate.path.clone();
+            }
         }
         self.stop_domain();
         self.clear_resource_restore();
@@ -3590,7 +3618,10 @@ impl Controller {
             QueuedMsg::Power(pwr) => match pwr {
                 QueuedPower::Suspend => {
                     let active = self.media.is_some();
-                    let is_media = matches!(self.config.kind.as_str(), "video" | "gif" | "image");
+                    let is_media = matches!(
+                        self.config.kind.as_str(),
+                        "video" | "gif" | "image" | "procedural"
+                    );
                     self.suspended_restore |= active && self.config.active && is_media;
                     self.policy.set(SUSPENDING, true);
                     self.publish_policy(false);
@@ -3699,6 +3730,29 @@ impl Controller {
                         "previous".into()
                     };
                     command.output = monitor;
+                    let _ = self.execute_inner(command, None);
+                } else if self.config.kind == "procedural" {
+                    let cur = self
+                        .config
+                        .path
+                        .trim()
+                        .trim_start_matches("ascii://")
+                        .trim_start_matches("procedural://")
+                        .parse::<usize>()
+                        .unwrap_or(0)
+                        % 30;
+                    let next_idx = if x == TrayAction::Next as u32 {
+                        (cur + 1) % 30
+                    } else {
+                        (cur + 29) % 30
+                    };
+                    let mut command = Command::default();
+                    command.verb = "set-procedural".into();
+                    command.path = format!("ascii://{next_idx}");
+                    command.fit = self.config.fit.clone();
+                    command.monitor_mode = self.config.monitor_mode.clone();
+                    command.output = self.config.output.clone();
+                    command.settings = self.config.settings.clone();
                     let _ = self.execute_inner(command, None);
                 }
             }

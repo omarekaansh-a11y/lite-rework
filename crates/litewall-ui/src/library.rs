@@ -64,6 +64,22 @@ impl Library {
             self.entries.clear();
             self.last_used.clear();
         }
+        if !self
+            .entries
+            .iter()
+            .any(|item| item.str_field("path").unwrap_or("").starts_with("ascii://"))
+            && self.entries.len() < LIMIT
+        {
+            let mut entry = Json::object();
+            entry
+                .set("path", "ascii://0")
+                .set("name", "ASCII Knight (30 Scenes)")
+                .set("kind", "procedural")
+                .set("codec", "ASCII")
+                .set("duration", "Live")
+                .set("pinned", true);
+            self.entries.insert(0, entry);
+        }
         parsed
     }
 

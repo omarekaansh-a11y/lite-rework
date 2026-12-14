@@ -8,6 +8,7 @@ rust-version.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+litewall-ascii = { workspace = true }
 litewall-core = { workspace = true, features = ["windows-errors"] }
 litewall-win = { workspace = true }
 windows-core = "0.62.2"

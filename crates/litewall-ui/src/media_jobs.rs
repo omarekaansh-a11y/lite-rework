@@ -304,6 +304,10 @@ fn decode_frame(
 }
 
 pub fn media_kind_for_path(path: &Path) -> &'static str {
+    let raw = path.to_string_lossy();
+    if raw.starts_with("ascii://") || raw.starts_with("procedural://") {
+        return "procedural";
+    }
     let ext = path
         .extension()
         .and_then(|value| value.to_str())

@@ -5560,8 +5560,9 @@ fn run_job(
                 result.reply = status_value(identity);
             }
             "apply" | "apply-playlist" => {
+                let kind = media_jobs::media_kind_for_path(Path::new(&context.path));
                 let metadata = &context.metadata;
-                if metadata.is_object() {
+                if kind != "procedural" && metadata.is_object() {
                     let facts = fileio::file_facts(Path::new(&context.path))?;
                     if number(metadata, "bytes") != facts.size as f64
                         || text(metadata, "revision", "") != facts.modified.to_string()
@@ -5569,10 +5570,10 @@ fn run_job(
                         return Err(Error::new("Video changed; choose it again before applying"));
                     }
                 }
-                let kind = media_jobs::media_kind_for_path(Path::new(&context.path));
                 let (cli_flag, ipc_verb) = match kind {
                     "gif" => ("--set-gif", "set-gif"),
                     "image" => ("--set-image", "set-image"),
+                    "procedural" => ("--set-procedural", "set-procedural"),
                     _ => ("--set-video", "set-video"),
                 };
                 let current = status_value(identity);
@@ -5588,7 +5589,7 @@ fn run_job(
                         .arg(&context.fit)
                         .arg("--monitor-mode")
                         .arg(&context.monitor_mode);
-                    if kind != "image" && !context.poster.is_empty() {
+                    if kind != "image" && kind != "procedural" && !context.poster.is_empty() {
                         command.arg("--poster").arg(&context.poster);
                     }
                     if !context.output.is_empty() {
@@ -5643,7 +5644,7 @@ fn run_job(
                     let mut command = Command::default();
                     command.verb = ipc_verb.into();
                     command.path = context.path.clone();
-                    if kind != "image" {
+                    if kind != "image" && kind != "procedural" {
                         command.poster = context.poster.clone();
                     }
                     command.fit = context.fit.clone();

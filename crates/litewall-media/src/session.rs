@@ -437,6 +437,12 @@ enum DomainMedia {
         height: u32,
         sent: bool,
     },
+    Procedural {
+        engine: Box<litewall_ascii::AsciiWallpaperEngine>,
+        frame_interval_100ns: i64,
+        pts_cursor: i64,
+        sim_t: f32,
+    },
 }
 
 struct ProducerState {
@@ -1845,28 +1851,63 @@ impl MediaOwner {
             decoder_array_size: 0,
             pending_since: 0,
         };
-        let wide = to_wide(&asset.path);
-        let file = hr(
-            unsafe {
-                CreateFileW(
-                    windows::core::PCWSTR(wide.as_ptr()),
-                    0x8000_0000,
-                    FILE_SHARE_READ,
-                    None,
-                    OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL,
-                    None,
-                )
-            },
-            "stable local asset revision lease",
-        )?;
-        producer.asset_file = Some(
-            OwnedHandle::new(file)
-                .ok_or_else(|| Error::new("stable local asset revision lease"))?,
-        );
-        let facts =
-            litewall_win::fileio::file_facts(std::path::Path::new(&asset.path)).unwrap_or_default();
-        let format = if asset.kind == "gif" {
+        let facts = if asset.kind == "procedural" {
+            litewall_win::fileio::FileFacts::default()
+        } else {
+            let wide = to_wide(&asset.path);
+            let file = hr(
+                unsafe {
+                    CreateFileW(
+                        windows::core::PCWSTR(wide.as_ptr()),
+                        0x8000_0000,
+                        FILE_SHARE_READ,
+                        None,
+                        OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL,
+                        None,
+                    )
+                },
+                "stable local asset revision lease",
+            )?;
+            producer.asset_file = Some(
+                OwnedHandle::new(file)
+                    .ok_or_else(|| Error::new("stable local asset revision lease"))?,
+            );
+            litewall_win::fileio::file_facts(std::path::Path::new(&asset.path)).unwrap_or_default()
+        };
+        let format = if asset.kind == "procedural" {
+            let proc_w = 1920u32;
+            let proc_h = 1080u32;
+            let engine = litewall_ascii::AsciiWallpaperEngine::new(&asset.path, proc_w, proc_h);
+            let fps = engine.target_fps().max(1);
+            let theme_title = engine.theme().title;
+            producer.media = DomainMedia::Procedural {
+                engine: Box::new(engine),
+                frame_interval_100ns: 10_000_000 / i64::from(fps),
+                pts_cursor: 0,
+                sim_t: 0.0,
+            };
+            let mut fmt = VideoFormat {
+                width: proc_w,
+                height: proc_h,
+                rate: fps,
+                denominator: 1,
+                is_bgra: true,
+                source: windows::Win32::Foundation::RECT {
+                    left: 0,
+                    top: 0,
+                    right: proc_w as i32,
+                    bottom: proc_h as i32,
+                },
+                ..Default::default()
+            };
+            fmt.json
+                .set("codec", "ASCII")
+                .set("scene", theme_title)
+                .set("width", f64::from(proc_w))
+                .set("height", f64::from(proc_h));
+            fmt
+        } else if asset.kind == "gif" {
             let anim = litewall_win::imaging::decode_gif(std::path::Path::new(&asset.path))?;
             let frame_count = anim.frames.len();
             let delays_100ns: Vec<i64> = anim
@@ -1991,6 +2032,7 @@ impl MediaOwner {
                     },
                     "video processing mode",
                 )?;
+                let wide = to_wide(&asset.path);
                 let reader = hr(
                     unsafe {
                         MFCreateSourceReaderFromURL(
@@ -3868,6 +3910,47 @@ impl MediaOwner {
                                     }
                                 } else {
                                     domain.producer.eos = true;
+                                }
+                            }
+                            DomainMedia::Procedural {
+                                engine,
+                                frame_interval_100ns,
+                                pts_cursor,
+                                sim_t,
+                            } => {
+                                let delay = (*frame_interval_100ns).max(166_667);
+                                let pixels = Arc::new(engine.render_frame(*sim_t).to_vec());
+                                *sim_t += delay as f32 / 10_000_000.0;
+                                let pts = *pts_cursor;
+                                *pts_cursor = pts.saturating_add(delay);
+                                let fanout_ok = domain
+                                    .fanout
+                                    .as_mut()
+                                    .is_some_and(|f| f.callback(token));
+                                if fanout_ok
+                                    && domain.producer.timeline.observe(pts, delay).is_ok()
+                                {
+                                    if let Ok(due) =
+                                        domain.producer.timeline.deadline(pts, now_ticks())
+                                    {
+                                        if let Some(f) = domain.fanout.as_mut() {
+                                            let _ = f.publish(
+                                                token,
+                                                SamplePayload::Bgra {
+                                                    pixels,
+                                                    width: fmt_w,
+                                                    height: fmt_h,
+                                                },
+                                                pts,
+                                                delay,
+                                                due,
+                                            );
+                                        }
+                                        self.shared
+                                            .counters
+                                            .decoded
+                                            .fetch_add(1, Ordering::Relaxed);
+                                    }
                                 }
                             }
                         }

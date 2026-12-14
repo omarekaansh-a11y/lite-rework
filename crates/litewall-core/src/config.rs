@@ -38,6 +38,9 @@ pub fn keys(object: &Json, allowed: &[&str]) -> Result<()> {
 pub const MAX_ASSIGNMENTS: usize = 8;
 
 pub fn infer_media_kind(path: &str) -> &'static str {
+    if path.starts_with("ascii://") || path.starts_with("procedural://") {
+        return "procedural";
+    }
     let ext = path
         .rsplit('.')
         .next()
@@ -290,7 +293,10 @@ impl Config {
                 config.assignments.push(assignment);
             }
         }
-        if !matches!(config.kind.as_str(), "none" | "image" | "gif" | "video") {
+        if !matches!(
+            config.kind.as_str(),
+            "none" | "image" | "gif" | "video" | "procedural"
+        ) {
             return Err(Error::new("unsupported wallpaper type"));
         }
         if config.kind != "none" && config.path.is_empty() {
@@ -461,7 +467,7 @@ impl Command {
         if command.verb == "assign" && command.assignments.is_empty() {
             return Err(Error::new("Assignments required"));
         }
-        const VERBS: [&str; 20] = [
+        const VERBS: [&str; 21] = [
             "assign",
             "autostart",
             "playlist",
@@ -471,6 +477,7 @@ impl Command {
             "set-video",
             "set-image",
             "set-gif",
+            "set-procedural",
             "fit",
             "monitor-mode",
             "settings",
@@ -500,7 +507,7 @@ impl Command {
         }
         if matches!(
             command.verb.as_str(),
-            "set-video" | "set-image" | "set-gif"
+            "set-video" | "set-image" | "set-gif" | "set-procedural"
         ) && command.path.is_empty()
         {
             return Err(Error::new("asset required"));
@@ -584,7 +591,7 @@ pub fn command_from_args(
             verb_seen = true;
             if matches!(
                 command.verb.as_str(),
-                "set-video" | "set-image" | "set-gif"
+                "set-video" | "set-image" | "set-gif" | "set-procedural"
             ) {
                 command.path = value(&mut index)?;
             }
