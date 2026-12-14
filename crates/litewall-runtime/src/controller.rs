@@ -1459,11 +1459,17 @@ impl Controller {
                 notified_mask: u32::MAX,
                 released: false,
             };
-            match self.poster_for(&mapping, &assignment) {
-                Ok(()) => target.poster_verified = true,
-                Err(error) => {
-                    target.poster_error = capability_message(&error);
-                    failures.push(format!("poster: {}", target.poster_error));
+            if assignment.path.starts_with("ascii://")
+                || assignment.path.starts_with("procedural://")
+            {
+                target.poster_verified = true;
+            } else {
+                match self.poster_for(&mapping, &assignment) {
+                    Ok(()) => target.poster_verified = true,
+                    Err(error) => {
+                        target.poster_error = capability_message(&error);
+                        failures.push(format!("poster: {}", target.poster_error));
+                    }
                 }
             }
             if !mapping.supported {
