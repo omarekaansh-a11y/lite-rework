@@ -2954,7 +2954,11 @@ impl MediaOwner {
             .producer
             .timeline
             .scale(future.duration)?;
-        if now - due.unwrap_or(now) > period {
+        let is_procedural = matches!(
+            self.domains[domain_index].producer.media,
+            DomainMedia::Procedural { .. }
+        );
+        if !is_procedural && now - due.unwrap_or(now) > period {
             self.shared.counters.stale.fetch_add(1, Ordering::Relaxed);
             if let Some(fanout) = self.domains[domain_index].fanout.as_mut() {
                 let _ = fanout.drop(identity);

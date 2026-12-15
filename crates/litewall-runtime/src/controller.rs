@@ -3761,6 +3761,13 @@ impl Controller {
                                 assignment.path = self.config.path.clone();
                             }
                         }
+                        for target in &mut self.targets {
+                            if target.assignment.path.starts_with("ascii://")
+                                || target.assignment.path.starts_with("procedural://")
+                            {
+                                target.assignment.path = self.config.path.clone();
+                            }
+                        }
                         media.set_procedural_scene(next_idx);
                         media.presentation_changed();
                         self.persist_config();

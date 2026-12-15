@@ -38,7 +38,7 @@ impl AsciiWallpaperEngine {
 
     pub fn target_fps(&self) -> u32 {
         if self.scene_index == 0 {
-            30
+            20
         } else {
             15
         }
@@ -47,15 +47,12 @@ impl AsciiWallpaperEngine {
     fn init_active_scene(&self, width: u32, height: u32) {
         match self.scene_index {
             0 => {
-                // Match index.html dynamic grid sizing for ASCII Knight
                 let vh = height.max(1) as f32;
                 let vw = width.max(1) as f32;
-                let aspect_ratio = 2.0_f32; // CH / CW ~ 2.0
-                let rows = ((152.0 * aspect_ratio * (vh / vw)).round() as u32).clamp(119, 260);
-                let cols = ((rows as f32 * (1.0 / aspect_ratio) * (vw / vh)).round() as u32).clamp(152, 560);
-                let init_cols = ((cols as f32 * 1.5).round() as u32).max(152);
-                let init_rows = ((rows as f32 * 1.5).round() as u32).max(119);
-                scenes::knight::init(init_cols, init_rows);
+                let aspect_ratio = 2.0_f32;
+                let rows = ((152.0 * aspect_ratio * (vh / vw)).round() as u32).clamp(119, 160);
+                let cols = ((rows as f32 * (1.0 / aspect_ratio) * (vw / vh)).round() as u32).clamp(152, 280);
+                scenes::knight::init(cols, rows);
             }
             1..=10 => scenes::scenes_a::select_scene((self.scene_index - 1) as u32),
             11..=20 => scenes::scenes_b::select_scene((self.scene_index - 11) as u32),
