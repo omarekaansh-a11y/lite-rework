@@ -3752,14 +3752,30 @@ impl Controller {
                     } else {
                         (cur + 29) % 30
                     };
-                    let mut command = Command::default();
-                    command.verb = "set-procedural".into();
-                    command.path = format!("ascii://{next_idx}");
-                    command.fit = self.config.fit.clone();
-                    command.monitor_mode = self.config.monitor_mode.clone();
-                    command.output = self.config.output.clone();
-                    command.settings = self.config.settings.clone();
-                    let _ = self.execute_inner(command, None);
+                    if let Some(media) = &self.media {
+                        self.config.path = format!("ascii://{next_idx}");
+                        for assignment in &mut self.config.assignments {
+                            if assignment.path.starts_with("ascii://")
+                                || assignment.path.starts_with("procedural://")
+                            {
+                                assignment.path = self.config.path.clone();
+                            }
+                        }
+                        media.set_procedural_scene(next_idx);
+                        media.presentation_changed();
+                        self.persist_config();
+                        self.persist_status();
+                        self.notify_ui();
+                    } else {
+                        let mut command = Command::default();
+                        command.verb = "set-procedural".into();
+                        command.path = format!("ascii://{next_idx}");
+                        command.fit = self.config.fit.clone();
+                        command.monitor_mode = self.config.monitor_mode.clone();
+                        command.output = self.config.output.clone();
+                        command.settings = self.config.settings.clone();
+                        let _ = self.execute_inner(command, None);
+                    }
                 }
             }
             x if x == TrayAction::Restore as u32 || x == TrayAction::Exit as u32 => {

@@ -3,11 +3,12 @@ use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_FLAG_SECURE,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
 };
 
 const WEATHER_TTL: Duration = Duration::from_secs(15 * 60);
+const WEATHER_RETRY_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeatherIcon {
@@ -41,6 +42,7 @@ impl Default for WeatherState {
 pub struct WeatherFetcher {
     state: Arc<Mutex<WeatherState>>,
     last_attempt: Option<Instant>,
+    has_data: Arc<Mutex<bool>>,
     in_flight: Arc<Mutex<bool>>,
 }
 
@@ -49,14 +51,17 @@ impl WeatherFetcher {
         Self {
             state: Arc::new(Mutex::new(WeatherState::default())),
             last_attempt: None,
+            has_data: Arc::new(Mutex::new(false)),
             in_flight: Arc::new(Mutex::new(false)),
         }
     }
 
     pub fn snapshot(&mut self) -> WeatherState {
+        let ok = self.has_data.lock().map(|g| *g).unwrap_or(false);
+        let ttl = if ok { WEATHER_TTL } else { WEATHER_RETRY_TTL };
         let should_fetch = self
             .last_attempt
-            .map(|t| t.elapsed() >= WEATHER_TTL)
+            .map(|t| t.elapsed() >= ttl)
             .unwrap_or(true);
         if should_fetch {
             if let Ok(mut busy) = self.in_flight.lock() {
@@ -64,11 +69,15 @@ impl WeatherFetcher {
                     *busy = true;
                     self.last_attempt = Some(Instant::now());
                     let state = Arc::clone(&self.state);
+                    let has_data = Arc::clone(&self.has_data);
                     let in_flight = Arc::clone(&self.in_flight);
                     std::thread::spawn(move || {
                         if let Some(next) = fetch_kanpur_weather() {
                             if let Ok(mut guard) = state.lock() {
                                 *guard = next;
+                            }
+                            if let Ok(mut d) = has_data.lock() {
+                                *d = true;
                             }
                         }
                         if let Ok(mut b) = in_flight.lock() {
@@ -141,7 +150,7 @@ fn http_get_https(host: &str, path: &str) -> Option<String> {
         let ua = wide("LiteWallpaper/2.1");
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
             0,
@@ -149,6 +158,7 @@ fn http_get_https(host: &str, path: &str) -> Option<String> {
         if h_session.is_null() {
             return None;
         }
+        let _ = WinHttpSetTimeouts(h_session, 5000, 5000, 5000, 5000);
         let host_w = wide(host);
         let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
         if h_connect.is_null() {
@@ -172,7 +182,16 @@ fn http_get_https(host: &str, path: &str) -> Option<String> {
             return None;
         }
 
-        let ok = WinHttpSendRequest(h_request, None, None, 0, 0, 0).is_ok()
+        let headers = wide("Accept: application/json\r\n");
+        let ok = WinHttpSendRequest(
+            h_request,
+            Some(&headers[..headers.len() - 1]),
+            None,
+            0,
+            0,
+            0,
+        )
+        .is_ok()
             && WinHttpReceiveResponse(h_request, std::ptr::null_mut()).is_ok();
         let mut out = Vec::new();
         if ok {

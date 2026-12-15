@@ -529,6 +529,7 @@ struct MediaShared {
     force_software_decode: AtomicBool,
     settings_dirty: AtomicBool,
     live_dirty: AtomicBool,
+    procedural_scene: AtomicUsize,
     bindings: Mutex<Vec<Arc<BindingControl>>>,
     last_outputs: Mutex<HashMap<u64, OutputIdentity>>,
     settings: Mutex<SettingsRequest>,
@@ -646,6 +647,7 @@ impl VideoSession {
             force_software_decode: AtomicBool::new(false),
             settings_dirty: AtomicBool::new(false),
             live_dirty: AtomicBool::new(false),
+            procedural_scene: AtomicUsize::new(usize::MAX),
             bindings: Mutex::new(controls),
             last_outputs: Mutex::new(last_outputs),
             settings: Mutex::new(SettingsRequest {
@@ -705,6 +707,10 @@ impl VideoSession {
             shared,
             owner: Some(owner),
         })
+    }
+
+    pub fn set_procedural_scene(&self, index: usize) {
+        self.shared.procedural_scene.store(index, Ordering::Release);
     }
 
     pub fn set_output_gates(
@@ -1876,8 +1882,8 @@ impl MediaOwner {
             litewall_win::fileio::file_facts(std::path::Path::new(&asset.path)).unwrap_or_default()
         };
         let format = if asset.kind == "procedural" {
-            let proc_w = 1920u32;
-            let proc_h = 1080u32;
+            let proc_w = 1280u32;
+            let proc_h = 720u32;
             let engine = litewall_ascii::AsciiWallpaperEngine::new(&asset.path, proc_w, proc_h);
             let fps = engine.target_fps().max(1);
             let theme_title = engine.theme().title;
@@ -3918,6 +3924,16 @@ impl MediaOwner {
                                 pts_cursor,
                                 sim_t,
                             } => {
+                                let next_scene = self
+                                    .shared
+                                    .procedural_scene
+                                    .swap(usize::MAX, Ordering::AcqRel);
+                                if next_scene != usize::MAX {
+                                    engine.set_scene(next_scene, fmt_w, fmt_h);
+                                    let fps = engine.target_fps().max(1);
+                                    *frame_interval_100ns = 10_000_000 / i64::from(fps);
+                                    *sim_t = 0.0;
+                                }
                                 let delay = (*frame_interval_100ns).max(166_667);
                                 let pixels = Arc::new(engine.render_frame(*sim_t).to_vec());
                                 *sim_t += delay as f32 / 10_000_000.0;
@@ -3930,27 +3946,30 @@ impl MediaOwner {
                                 if fanout_ok
                                     && domain.producer.timeline.observe(pts, delay).is_ok()
                                 {
-                                    if let Ok(due) =
-                                        domain.producer.timeline.deadline(pts, now_ticks())
-                                    {
-                                        if let Some(f) = domain.fanout.as_mut() {
-                                            let _ = f.publish(
-                                                token,
-                                                SamplePayload::Bgra {
-                                                    pixels,
-                                                    width: fmt_w,
-                                                    height: fmt_h,
-                                                },
-                                                pts,
-                                                delay,
-                                                due,
-                                            );
-                                        }
-                                        self.shared
-                                            .counters
-                                            .decoded
-                                            .fetch_add(1, Ordering::Relaxed);
+                                    let now = now_ticks();
+                                    let due = domain
+                                        .producer
+                                        .timeline
+                                        .deadline(pts, now)
+                                        .unwrap_or(now)
+                                        .max(now);
+                                    if let Some(f) = domain.fanout.as_mut() {
+                                        let _ = f.publish(
+                                            token,
+                                            SamplePayload::Bgra {
+                                                pixels,
+                                                width: fmt_w,
+                                                height: fmt_h,
+                                            },
+                                            pts,
+                                            delay,
+                                            due,
+                                        );
                                     }
+                                    self.shared
+                                        .counters
+                                        .decoded
+                                        .fetch_add(1, Ordering::Relaxed);
                                 }
                             }
                         }

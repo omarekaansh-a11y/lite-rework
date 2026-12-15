@@ -191,6 +191,17 @@ impl OdoSlot {
     }
 }
 
+struct ScrimCache {
+    theme_index: usize,
+    width: usize,
+    height: usize,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+    alphas: Vec<u8>,
+}
+
 pub struct AsciiCompositor {
     width: usize,
     height: usize,
@@ -202,6 +213,7 @@ pub struct AsciiCompositor {
     bloom_3: Vec<u8>,
     doto: DotoFontSet,
     atlas_cache: HashMap<(u32, usize, usize), FontAtlas>,
+    scrim_cache: Option<ScrimCache>,
     weather: WeatherFetcher,
     odo_slots: HashMap<String, Vec<OdoSlot>>,
 }
@@ -222,6 +234,7 @@ impl AsciiCompositor {
             bloom_3: Vec::new(),
             doto: DotoFontSet::new(),
             atlas_cache: HashMap::new(),
+            scrim_cache: None,
             weather: WeatherFetcher::new(),
             odo_slots: HashMap::new(),
         }
@@ -327,15 +340,14 @@ impl AsciiCompositor {
         let atlas_cw = cw.min(32);
         let atlas_ch = ch.min(32);
 
-        // Clear foreground buffer when bloom is active, or composite directly on ground
+        // Clear background with fast u32 fill
         let use_bloom = theme.bloom > 0.0;
         let bg = theme.ground;
-        for px in self.bgra.chunks_exact_mut(4) {
-            px[0] = bg[2];
-            px[1] = bg[1];
-            px[2] = bg[0];
-            px[3] = 255;
-        }
+        let bg_u32 = u32::from_le_bytes([bg[2], bg[1], bg[0], 255]);
+        let bgra_u32 = unsafe {
+            std::slice::from_raw_parts_mut(self.bgra.as_mut_ptr() as *mut u32, vw * vh)
+        };
+        bgra_u32.fill(bg_u32);
         if use_bloom {
             self.fg_rgb.fill(0);
             self.fg_alpha.fill(0);
@@ -387,17 +399,18 @@ impl AsciiCompositor {
                         }
                         let dst_idx = dst_y * vw + (px0 + dx as isize) as usize;
                         if use_bloom {
-                            let inv = 255 - a;
-                            self.fg_rgb[dst_idx * 3] = ((r * a + self.fg_rgb[dst_idx * 3] as u16 * inv) / 255) as u8;
-                            self.fg_rgb[dst_idx * 3 + 1] = ((g * a + self.fg_rgb[dst_idx * 3 + 1] as u16 * inv) / 255) as u8;
-                            self.fg_rgb[dst_idx * 3 + 2] = ((b * a + self.fg_rgb[dst_idx * 3 + 2] as u16 * inv) / 255) as u8;
+                            let inv = 256 - a;
+                            let f3 = dst_idx * 3;
+                            self.fg_rgb[f3] = ((r * a + self.fg_rgb[f3] as u16 * inv) >> 8) as u8;
+                            self.fg_rgb[f3 + 1] = ((g * a + self.fg_rgb[f3 + 1] as u16 * inv) >> 8) as u8;
+                            self.fg_rgb[f3 + 2] = ((b * a + self.fg_rgb[f3 + 2] as u16 * inv) >> 8) as u8;
                             self.fg_alpha[dst_idx] = self.fg_alpha[dst_idx].max(a as u8);
                         } else {
                             let p = dst_idx * 4;
-                            let inv = 255 - a;
-                            self.bgra[p] = ((b * a + self.bgra[p] as u16 * inv) / 255) as u8;
-                            self.bgra[p + 1] = ((g * a + self.bgra[p + 1] as u16 * inv) / 255) as u8;
-                            self.bgra[p + 2] = ((r * a + self.bgra[p + 2] as u16 * inv) / 255) as u8;
+                            let inv = 256 - a;
+                            self.bgra[p] = ((b * a + self.bgra[p] as u16 * inv) >> 8) as u8;
+                            self.bgra[p + 1] = ((g * a + self.bgra[p + 1] as u16 * inv) >> 8) as u8;
+                            self.bgra[p + 2] = ((r * a + self.bgra[p + 2] as u16 * inv) >> 8) as u8;
                         }
                     }
                 }
@@ -497,13 +510,13 @@ impl AsciiCompositor {
         let time_y = date_y - 4.0 - (time_px as f32 * 0.92);
         let day_y = time_y + 4.0 - day_px as f32;
 
-        // Radial scrim behind clock
+        // Radial scrim behind clock (cached per theme & resolution)
         if theme.shadow.opacity > 0.01 {
             let cx = left_x + time_px as f32 * 1.65;
             let cy = (day_y + bottom_y) * 0.5;
             let rx = (time_px as f32 * 2.7) * theme.shadow.sx;
             let ry = ((bottom_y - day_y) * 0.95 + 60.0) * theme.shadow.sy;
-            self.draw_radial_scrim(cx, cy, rx, ry, &theme.shadow);
+            self.draw_radial_scrim(theme.index, cx, cy, rx, ry, &theme.shadow);
         }
 
         let days = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
@@ -581,48 +594,77 @@ impl AsciiCompositor {
 
     fn draw_radial_scrim(
         &mut self,
+        theme_index: usize,
         cx: f32,
         cy: f32,
         rx: f32,
         ry: f32,
         shadow: &crate::themes::ClockShadow,
     ) {
-        let x0 = (cx - rx).floor().max(0.0) as usize;
-        let x1 = (cx + rx).ceil().min(self.width as f32) as usize;
-        let y0 = (cy - ry).floor().max(0.0) as usize;
-        let y1 = (cy + ry).ceil().min(self.height as f32) as usize;
-        let inv_rx = 1.0 / rx.max(1.0);
-        let inv_ry = 1.0 / ry.max(1.0);
+        let needs_rebuild = match &self.scrim_cache {
+            Some(c) => c.theme_index != theme_index || c.width != self.width || c.height != self.height,
+            None => true,
+        };
+        if needs_rebuild {
+            let x0 = (cx - rx).floor().max(0.0) as usize;
+            let x1 = (cx + rx).ceil().min(self.width as f32) as usize;
+            let y0 = (cy - ry).floor().max(0.0) as usize;
+            let y1 = (cy + ry).ceil().min(self.height as f32) as usize;
+            let inv_rx = 1.0 / rx.max(1.0);
+            let inv_ry = 1.0 / ry.max(1.0);
+            let bw = x1.saturating_sub(x0);
+            let bh = y1.saturating_sub(y0);
+            let mut alphas = vec![0u8; bw * bh];
+            for y in y0..y1 {
+                let dy = (y as f32 - cy) * inv_ry;
+                let dy2 = dy * dy;
+                for x in x0..x1 {
+                    let dx = (x as f32 - cx) * inv_rx;
+                    let d = (dx * dx + dy2).sqrt();
+                    if d >= 1.0 {
+                        continue;
+                    }
+                    let a = if d < 0.42 {
+                        let t = d / 0.42;
+                        shadow.core + (shadow.mid_a - shadow.core) * t
+                    } else if d < 0.72 {
+                        let t = (d - 0.42) / 0.30;
+                        shadow.mid_a + (shadow.edge_a - shadow.mid_a) * t
+                    } else {
+                        let t = (d - 0.72) / 0.28;
+                        shadow.edge_a * (1.0 - t)
+                    };
+                    alphas[(y - y0) * bw + (x - x0)] =
+                        ((a * shadow.opacity).clamp(0.0, 1.0) * 255.0) as u8;
+                }
+            }
+            self.scrim_cache = Some(ScrimCache {
+                theme_index,
+                width: self.width,
+                height: self.height,
+                x0,
+                x1,
+                y0,
+                y1,
+                alphas,
+            });
+        }
 
-        for y in y0..y1 {
-            let dy = (y as f32 - cy) * inv_ry;
-            let dy2 = dy * dy;
-            for x in x0..x1 {
-                let dx = (x as f32 - cx) * inv_rx;
-                let d = (dx * dx + dy2).sqrt();
-                if d >= 1.0 {
-                    continue;
+        if let Some(cache) = &self.scrim_cache {
+            let bw = cache.x1.saturating_sub(cache.x0);
+            for y in cache.y0..cache.y1 {
+                let row_off = (y - cache.y0) * bw;
+                for x in cache.x0..cache.x1 {
+                    let alpha = cache.alphas[row_off + (x - cache.x0)] as u16;
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let inv = 256 - alpha;
+                    let p = (y * self.width + x) * 4;
+                    self.bgra[p] = ((10 * alpha + self.bgra[p] as u16 * inv) >> 8) as u8;
+                    self.bgra[p + 1] = ((6 * alpha + self.bgra[p + 1] as u16 * inv) >> 8) as u8;
+                    self.bgra[p + 2] = ((4 * alpha + self.bgra[p + 2] as u16 * inv) >> 8) as u8;
                 }
-                let a = if d < 0.42 {
-                    let t = d / 0.42;
-                    shadow.core + (shadow.mid_a - shadow.core) * t
-                } else if d < 0.72 {
-                    let t = (d - 0.42) / 0.30;
-                    shadow.mid_a + (shadow.edge_a - shadow.mid_a) * t
-                } else {
-                    let t = (d - 0.72) / 0.28;
-                    shadow.edge_a * (1.0 - t)
-                };
-                let alpha = ((a * shadow.opacity).clamp(0.0, 1.0) * 255.0) as u16;
-                if alpha == 0 {
-                    continue;
-                }
-                let inv = 255 - alpha;
-                let p = (y * self.width + x) * 4;
-                // rgba(4, 6, 10, alpha)
-                self.bgra[p] = ((10 * alpha + self.bgra[p] as u16 * inv) / 255) as u8;
-                self.bgra[p + 1] = ((6 * alpha + self.bgra[p + 1] as u16 * inv) / 255) as u8;
-                self.bgra[p + 2] = ((4 * alpha + self.bgra[p + 2] as u16 * inv) / 255) as u8;
             }
         }
     }
