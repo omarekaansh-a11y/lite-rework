@@ -529,7 +529,7 @@ struct MediaShared {
     force_software_decode: AtomicBool,
     settings_dirty: AtomicBool,
     live_dirty: AtomicBool,
-    procedural_scene: AtomicUsize,
+    procedural_scene: std::sync::atomic::AtomicUsize,
     bindings: Mutex<Vec<Arc<BindingControl>>>,
     last_outputs: Mutex<HashMap<u64, OutputIdentity>>,
     settings: Mutex<SettingsRequest>,
@@ -647,7 +647,7 @@ impl VideoSession {
             force_software_decode: AtomicBool::new(false),
             settings_dirty: AtomicBool::new(false),
             live_dirty: AtomicBool::new(false),
-            procedural_scene: AtomicUsize::new(usize::MAX),
+            procedural_scene: std::sync::atomic::AtomicUsize::new(usize::MAX),
             bindings: Mutex::new(controls),
             last_outputs: Mutex::new(last_outputs),
             settings: Mutex::new(SettingsRequest {
